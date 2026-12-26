@@ -1,0 +1,51 @@
+{
+    "name": "ngesend/ngesend-php",
+    "description": "Official zero-dependency PHP & Laravel SDK for the ngesend transactional email API.",
+    "keywords": [
+        "ngesend",
+        "email",
+        "transactional-email",
+        "ses",
+        "laravel",
+        "webhook",
+        "sdk",
+        "php"
+    ],
+    "homepage": "https://ngesend.dev",
+    "license": "MIT",
+    "type": "library",
+    "authors": [
+        {
+            "name": "ngesend",
+            "homepage": "https://ngesend.dev"
+        }
+    ],
+    "support": {
+        "docs": "https://ngesend.dev/docs",
+        "source": "https://github.com/ngesend/ngesend-php",
+        "issues": "https://github.com/ngesend/ngesend-php/issues"
+    },
+    "require": {
+        "php": ">=8.1",
+        "ext-curl": "*",
+        "ext-json": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ngesend\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Ngesend\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "php tests/run.php"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
