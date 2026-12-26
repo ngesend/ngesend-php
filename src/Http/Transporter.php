@@ -9,14 +9,22 @@ use RuntimeException;
 
 final class Transporter
 {
+    private const MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB safety cap
+
     /**
-     * Validates that an absolute HTTP/HTTPS URL has a valid scheme and host,
-     * and strips trailing slashes.
+     * Validates that an absolute HTTP/HTTPS base URL has a valid scheme and host,
+     * has no embedded credentials, query string, or fragment, and strips trailing slashes.
      */
-    public static function validateBaseUrl(string $rawUrl): string
+    public static function validateBaseUrl(string $rawUrl, bool $allowQueryAndFragment = false): string
     {
+        if (preg_match('/[\r\n\0]/', $rawUrl) === 1) {
+            throw new InvalidArgumentException(
+                'Invalid baseUrl. Must be an absolute http:// or https:// URL.'
+            );
+        }
+
         $trimmed = trim($rawUrl);
-        if ($trimmed === '' || preg_match('/[\r\n\0]/', $trimmed) === 1) {
+        if ($trimmed === '') {
             throw new InvalidArgumentException(
                 'Invalid baseUrl. Must be an absolute http:// or https:// URL.'
             );
@@ -38,6 +46,18 @@ final class Transporter
             );
         }
 
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw new InvalidArgumentException(
+                'Invalid baseUrl. Credentials in URL are not allowed.'
+            );
+        }
+
+        if (!$allowQueryAndFragment && (isset($parts['query']) || isset($parts['fragment']))) {
+            throw new InvalidArgumentException(
+                'Invalid baseUrl. Query strings and fragments are not allowed.'
+            );
+        }
+
         return rtrim($trimmed, '/');
     }
 
@@ -54,7 +74,7 @@ final class Transporter
         ?string $body,
         float $timeout
     ): array {
-        self::validateBaseUrl($url);
+        self::validateBaseUrl($url, true);
 
         $ch = curl_init();
         if ($ch === false) {
@@ -62,10 +82,12 @@ final class Transporter
         }
 
         $responseHeaders = [];
+        $responseBody = '';
+        $responseTooLarge = false;
         $formattedHeaders = [];
         foreach ($headers as $name => $value) {
             self::assertSafeHeader($name, $value);
-            $formattedHeaders[] = $name . ': ' . $value;
+            $formattedHeaders[] = trim($name) . ': ' . $value;
         }
 
         $timeoutMs = max(1, (int) round($timeout * 1000));
@@ -75,7 +97,7 @@ final class Transporter
             CURLOPT_URL => $url,
             CURLOPT_CUSTOMREQUEST => strtoupper($method),
             CURLOPT_HTTPHEADER => $formattedHeaders,
-            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_RETURNTRANSFER => false,
             CURLOPT_HEADER => false,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
@@ -84,6 +106,15 @@ final class Transporter
             CURLOPT_TIMEOUT_MS => $timeoutMs,
             CURLOPT_CONNECTTIMEOUT_MS => $connectTimeoutMs,
             CURLOPT_NOSIGNAL => true,
+            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$responseBody, &$responseTooLarge): int {
+                $len = strlen($chunk);
+                if (strlen($responseBody) + $len > self::MAX_RESPONSE_BODY_BYTES) {
+                    $responseTooLarge = true;
+                    return 0; // Abort transfer cleanly via libcurl
+                }
+                $responseBody .= $chunk;
+                return $len;
+            },
             CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$responseHeaders): int {
                 $len = strlen($headerLine);
                 $trimmedLine = trim($headerLine);
@@ -108,6 +139,9 @@ final class Transporter
         if (defined('CURLOPT_PROTOCOLS') && defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
             $curlOptions[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
         }
+        if (defined('CURLOPT_REDIR_PROTOCOLS') && defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
+            $curlOptions[CURLOPT_REDIR_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+        }
 
         if ($body !== null) {
             $curlOptions[CURLOPT_POSTFIELDS] = $body;
@@ -115,12 +149,16 @@ final class Transporter
 
         curl_setopt_array($ch, $curlOptions);
 
-        $rawResponse = curl_exec($ch);
+        $ok = curl_exec($ch);
         $errno = curl_errno($ch);
         $errorMsg = curl_error($ch);
         $statusCode = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 
-        if ($rawResponse === false || $errno !== 0) {
+        if ($responseTooLarge) {
+            throw new RuntimeException('Response body exceeded 16 MiB safety limit');
+        }
+
+        if ($ok === false || $errno !== 0) {
             if ($errno === CURLE_OPERATION_TIMEDOUT) {
                 throw new TimeoutTransportException(
                     sprintf('Request timed out after %ss', rtrim(rtrim(number_format($timeout, 3, '.', ''), '0'), '.'))
@@ -131,16 +169,17 @@ final class Transporter
             );
         }
 
-        return [$statusCode, $responseHeaders, (string) $rawResponse];
+        return [$statusCode, $responseHeaders, $responseBody];
     }
 
     public static function assertSafeHeader(string $name, string $value): void
     {
-        if (
-            trim($name) === ''
-            || preg_match('/[\r\n\0:]/', $name) === 1
-            || preg_match('/[\r\n\0]/', $value) === 1
-        ) {
+        if (preg_match('/[\r\n\0]/', $name) === 1 || preg_match('/[\r\n\0]/', $value) === 1) {
+            throw new InvalidArgumentException('Invalid HTTP header name or value.');
+        }
+
+        $trimmedName = trim($name);
+        if ($trimmedName === '' || preg_match('/[: \t\r\n\0]/', $trimmedName) === 1) {
             throw new InvalidArgumentException('Invalid HTTP header name or value.');
         }
     }

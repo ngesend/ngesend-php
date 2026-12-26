@@ -21,6 +21,7 @@ final class Ngesend
     public const DEFAULT_BASE_URL = 'https://api.ngesend.dev';
     public const SDK_VERSION = '0.1.0';
     public const DEFAULT_TIMEOUT = 30.0;
+    private const MAX_ERROR_MESSAGE_BYTES = 1024;
 
     private string $apiKey;
     private string $baseUrl;
@@ -52,6 +53,10 @@ final class Ngesend
      */
     public function __construct(?string $apiKey = null, array $options = [])
     {
+        if (is_string($apiKey) && preg_match('/[\r\n\0]/', $apiKey) === 1) {
+            throw new InvalidArgumentException('Invalid characters in ngesend API key.');
+        }
+
         $resolvedKey = self::nonEmptyString($apiKey)
             ?? self::readEnv('NGESEND_API_KEY')
             ?? self::readEnv('RESEND_API_KEY');
@@ -66,7 +71,14 @@ final class Ngesend
             throw new InvalidArgumentException('Invalid characters in ngesend API key.');
         }
 
-        $rawBase = self::nonEmptyString($options['baseUrl'] ?? $options['base_url'] ?? null)
+        $rawBaseOption = $options['baseUrl'] ?? $options['base_url'] ?? null;
+        if (is_string($rawBaseOption) && preg_match('/[\r\n\0]/', $rawBaseOption) === 1) {
+            throw new InvalidArgumentException(
+                'Invalid baseUrl. Must be an absolute http:// or https:// URL.'
+            );
+        }
+
+        $rawBase = self::nonEmptyString($rawBaseOption)
             ?? self::readEnv('NGESEND_BASE_URL')
             ?? self::DEFAULT_BASE_URL;
 
@@ -79,8 +91,9 @@ final class Ngesend
                 $hName = (string) $hKey;
                 $hStr = (string) $hVal;
                 Transporter::assertSafeHeader($hName, $hStr);
-                if (strtolower($hName) !== 'authorization') {
-                    $cleanDefaults[$hName] = $hStr;
+                $trimmedName = trim($hName);
+                if (strtolower($trimmedName) !== 'authorization') {
+                    $cleanDefaults[$trimmedName] = $hStr;
                 }
             }
         }
@@ -153,13 +166,19 @@ final class Ngesend
     }
 
     /**
-     * Encodes a single URL path segment safely.
+     * Encodes a single URL path segment safely and rejects path-traversal tokens.
      */
     public static function encodePathSegment(string $id, string $label): string
     {
+        if (preg_match('/[\r\n\0]/', $id) === 1) {
+            throw new InvalidArgumentException("Invalid {$label}");
+        }
         $trimmed = trim($id);
         if ($trimmed === '') {
             throw new InvalidArgumentException("{$label} is required");
+        }
+        if ($trimmed === '.' || $trimmed === '..' || preg_match('/[\/\\\\]/', $trimmed) === 1) {
+            throw new InvalidArgumentException("Invalid {$label}");
         }
         return rawurlencode($trimmed);
     }
@@ -197,8 +216,9 @@ final class Ngesend
                 $hName = (string) $k;
                 $hVal = (string) $v;
                 Transporter::assertSafeHeader($hName, $hVal);
-                if (strtolower($hName) !== 'authorization') {
-                    $headers[$hName] = $hVal;
+                $trimmedName = trim($hName);
+                if (strtolower($trimmedName) !== 'authorization') {
+                    $headers[$trimmedName] = $hVal;
                 }
             }
         }
@@ -268,7 +288,12 @@ final class Ngesend
             if (is_array($parsed) && isset($parsed['message']) && is_string($parsed['message']) && trim($parsed['message']) !== '') {
                 $message = $parsed['message'];
             } elseif (trim($rawText) !== '') {
-                $message = trim($rawText);
+                $trimmedRaw = trim($rawText);
+                if (strlen($trimmedRaw) > self::MAX_ERROR_MESSAGE_BYTES) {
+                    $message = substr($trimmedRaw, 0, self::MAX_ERROR_MESSAGE_BYTES) . '... (truncated)';
+                } else {
+                    $message = $trimmedRaw;
+                }
             }
 
             $errPayload = [

@@ -156,7 +156,7 @@ runTest('all 6 resources hit expected HTTP methods and URL paths', static functi
         },
     ]);
 
-    $client->emails()->get('em/1');
+    $client->emails()->get('em 1');
     $client->emails->list();
     $client->emails->update('em_1', ['scheduledAt' => '2026-12-30T00:00:00Z']);
     $client->emails->cancel('em_1');
@@ -188,7 +188,7 @@ runTest('all 6 resources hit expected HTTP methods and URL paths', static functi
     $client->templates->delete('tpl_1');
 
     assertSame(23, count($calls));
-    assertSame(['GET', 'https://api.ngesend.dev/v1/emails/em%2F1', null], $calls[0]);
+    assertSame(['GET', 'https://api.ngesend.dev/v1/emails/em%201', null], $calls[0]);
     assertSame(['PATCH', 'https://api.ngesend.dev/v1/emails/em_1', ['scheduled_at' => '2026-12-30T00:00:00Z']], $calls[2]);
     assertSame(['POST', 'https://api.ngesend.dev/v1/emails/em_1/cancel', null], $calls[3]);
     assertSame('https://api.ngesend.dev/v1/emails/batch', $calls[4][1]);
@@ -274,6 +274,43 @@ runTest('security: blocks unsafe baseUrl schemes, CRLF header injection, and low
     assertThrows(InvalidArgumentException::class, static fn () => $client->domains->list([
         'headers' => ['X-Bad' => "val\r\nInjected: yes"],
     ]));
+    assertThrows(InvalidArgumentException::class, static fn () => $client->domains->list([
+        'headers' => ['X Bad' => 'val'],
+    ]));
+
+    // baseUrl rejects userinfo, query, fragment, and raw CRLF
+    assertThrows(InvalidArgumentException::class, static fn () => Ngesend::client('ngs_key', [
+        'baseUrl' => 'https://user:pass@api.ngesend.dev',
+    ]));
+    assertThrows(InvalidArgumentException::class, static fn () => Ngesend::client('ngs_key', [
+        'baseUrl' => 'https://api.ngesend.dev?foo=bar',
+    ]));
+    assertThrows(InvalidArgumentException::class, static fn () => Ngesend::client('ngs_key', [
+        'baseUrl' => 'https://api.ngesend.dev#frag',
+    ]));
+    assertThrows(InvalidArgumentException::class, static fn () => Ngesend::client('ngs_key', [
+        'baseUrl' => "https://api.ngesend.dev\r\n",
+    ]));
+
+    // Leading/trailing whitespace around Authorization cannot bypass override filter
+    $client->domains->list([
+        'headers' => [' authorization ' => 'Bearer attacker_ws'],
+    ]);
+    assertSame('Bearer ngs_real_secret', $capturedHeaders['Authorization']);
+
+    // encodePathSegment rejects traversal segments
+    foreach (['.', '..', '../domains', 'em/1', "em\r\n"] as $badId) {
+        assertThrows(InvalidArgumentException::class, static fn () => Ngesend::encodePathSegment($badId, 'Email ID'));
+    }
+
+    // Large non-JSON error body is truncated
+    $bigErrClient = Ngesend::client('ngs_key', [
+        'transport' => static fn (): array => [502, [], str_repeat('E', 2048)],
+    ]);
+    /** @var NgesendException $bigErr */
+    $bigErr = assertThrows(NgesendException::class, static fn () => $bigErrClient->domains->list());
+    assertTrue(str_ends_with($bigErr->getMessage(), '... (truncated)'), 'Large non-JSON error body must be truncated');
+    assertTrue(strlen($bigErr->getMessage()) < 1100, 'Truncated error message must stay compact');
 });
 
 runTest('validation: rejects empty from, empty to, empty path segment, and empty scheduled_at update', static function (): void {
