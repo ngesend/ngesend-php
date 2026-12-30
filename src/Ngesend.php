@@ -19,7 +19,7 @@ use Throwable;
 final class Ngesend
 {
     public const DEFAULT_BASE_URL = 'https://api.ngesend.dev';
-    public const SDK_VERSION = '0.1.1';
+    public const SDK_VERSION = '1.0.0';
     public const DEFAULT_TIMEOUT = 30.0;
     private const MAX_ERROR_MESSAGE_BYTES = 1024;
 
